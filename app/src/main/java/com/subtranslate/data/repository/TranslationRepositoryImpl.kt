@@ -56,7 +56,8 @@ class TranslationRepositoryImpl @Inject constructor(
                     )
                 },
             )
-            lastTranslatedFile = subtitleFile.copy(entries = translatedEntries)
+            val translatedFile = subtitleFile.copy(entries = translatedEntries)
+            lastTranslatedFile = translatedFile
             eventLogger.logTranslationComplete(
                 engine = TranslationModelCatalog.MLKIT_ON_DEVICE,
                 chars = translatedEntries.sumOf { it.text.length },
@@ -72,6 +73,7 @@ class TranslationRepositoryImpl @Inject constructor(
                     currentBatch = 1,
                     totalBatches = 1,
                     status = TranslationStatus.COMPLETE,
+                    translatedFile = translatedFile,
                 ),
             )
         } catch (e: CancellationException) {

@@ -12,6 +12,7 @@ import androidx.navigation.navArgument
 import com.subtranslate.data.remote.config.AppConfig
 import com.subtranslate.presentation.history.HistoryScreen
 import com.subtranslate.presentation.results.ResultsScreen
+import com.subtranslate.presentation.results.SeriesSubtitlesScreen
 import com.subtranslate.presentation.search.SearchScreen
 import com.subtranslate.presentation.settings.SettingsScreen
 import com.subtranslate.presentation.titlebrowser.TitleBrowserScreen
@@ -35,8 +36,16 @@ fun NavGraph(
             SearchScreen(
                 onSearch = { query -> navController.navigate(Screen.Results.createRoute(query)) },
                 onShowAll = { query -> navController.navigate(Screen.TitleBrowser.createRoute(query)) },
+                onSeriesSubtitles = { navController.navigate("series-subtitles") },
                 searchEnabled = appConfig.searchEnabled,
                 maintenanceMessage = appConfig.maintenanceMessage,
+            )
+        }
+
+        composable("series-subtitles") {
+            SeriesSubtitlesScreen(
+                onBack = { navController.popBackStack() },
+                translateEnabled = appConfig.translateEnabled,
             )
         }
 

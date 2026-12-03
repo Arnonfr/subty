@@ -8,6 +8,7 @@ data class TranslationProgress(
     val status: TranslationStatus = TranslationStatus.IDLE,
     val errorMessage: String? = null,
     val warningMessage: String? = null,
+    val translatedFile: SubtitleFile? = null,
 ) {
     val progressFraction: Float
         get() = if (totalEntries == 0) 0f else translatedEntries.toFloat() / totalEntries

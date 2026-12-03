@@ -95,8 +95,8 @@ fun SubtyLanguagePickerRow(
             options = options,
             selected = selected,
             onSelect = {
-                onSelect(it)
                 showDialog = false
+                onSelect(it)
             },
             onDismiss = { showDialog = false },
         )
