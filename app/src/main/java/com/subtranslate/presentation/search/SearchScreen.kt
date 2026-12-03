@@ -62,6 +62,7 @@ import kotlin.math.min
 fun SearchScreen(
     onSearch: (String) -> Unit,
     onShowAll: (String) -> Unit,
+    onSeriesSubtitles: () -> Unit = {},
     searchEnabled: Boolean = true,
     maintenanceMessage: String = "",
     viewModel: SearchViewModel = hiltViewModel(),
@@ -443,6 +444,16 @@ fun SearchScreen(
                                 style = SubtyButtonStyle.FILLED,
                                 enabled = searchEnabled && !state.isLoading && state.query.isNotBlank(),
                                 loading = state.isLoading,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            SubtyButton(
+                                text = "View all series subtitles",
+                                onClick = {
+                                    viewModel.search()
+                                    onSeriesSubtitles()
+                                },
+                                style = SubtyButtonStyle.OUTLINE,
+                                enabled = searchEnabled && !state.isLoading,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
