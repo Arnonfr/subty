@@ -1,20 +1,25 @@
-name: Cookit Play access check
+name: Cookit closed test release
 on: workflow_dispatch
 permissions: {}
 jobs:
-  verify:
+  publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Check Cookit tracks without publishing
+      - name: Publish signed Cookit bundle to alpha only
         env:
           PLAY_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY_B64 }}
+          BUNDLE_URL: ${{ secrets.COOKIT_EPHEMERAL_BUNDLE_URL }}
         run: |
           node <<'JS'
-          const crypto=require('crypto');
+          const crypto=require('node:crypto'), fs=require('node:fs'), cp=require('node:child_process');
           async function main(){
+            if(!process.env.BUNDLE_URL) throw Error('Missing short-lived artifact URL');
+            const download=await fetch(process.env.BUNDLE_URL);
+            if(!download.ok) throw Error('Artifact download HTTP '+download.status);
+            fs.writeFileSync('/tmp/cookit.zip',Buffer.from(await download.arrayBuffer()));
+            cp.execFileSync('unzip',['-j','/tmp/cookit.zip','howto-android.aab','-d','/tmp'],{stdio:'ignore'});
             const key=JSON.parse(Buffer.from(process.env.PLAY_KEY,'base64'));
-            const expected=key.client_email.startsWith('play-store-publisher@');
-            console.log('Matches expected service account: '+expected);
+            if(!key.client_email.startsWith('play-store-publisher@')) throw Error('Unexpected publishing account');
             const enc=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
             const t=Math.floor(Date.now()/1000), aud='https://oauth2.googleapis.com/token';
             const data=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:key.client_email,scope:'https://www.googleapis.com/auth/androidpublisher',aud,iat:t,exp:t+300});
@@ -22,17 +27,40 @@ jobs:
             if(!token.ok) throw Error('Token HTTP '+token.status);
             const headers={Authorization:'Bearer '+(await token.json()).access_token};
             const base='https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.howtoapp/edits';
-            const edit=await fetch(base,{method:'POST',headers});
-            if(!edit.ok) throw Error('Cookit access HTTP '+edit.status);
-            const url=base+'/'+(await edit.json()).id;
+            async function request(url, options={}) {
+              const r=await fetch(url,{...options,headers:{...headers,...options.headers}});
+              const body=await r.text();
+              if(!r.ok) throw Error((options.method??'GET')+' '+r.status+' '+ (JSON.parse(body||'{}').error?.message??''));
+              return body ? JSON.parse(body) : {};
+            }
+            const edit=await request(base,{method:'POST'}), url=base+'/'+edit.id;
+            let committed=false;
             try {
-              const tracks=await fetch(url+'/tracks',{headers});
-              if(!tracks.ok) throw Error('Track list HTTP '+tracks.status);
-              for(const x of (await tracks.json()).tracks??[]) console.log(JSON.stringify({track:x.track,releases:x.releases?.map(r=>({status:r.status,codes:r.versionCodes}))}));
+              const track=await request(url+'/tracks/alpha');
+              if(track.releases?.some(r=>r.versionCodes?.includes('28')&&r.status==='completed')){
+                console.log('Cookit 28 is already completed on alpha.');
+                return;
+              }
+              const bytes=fs.readFileSync('/tmp/howto-android.aab');
+              const uploaded=await request('https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/com.howtoapp/edits/'+edit.id+'/bundles?uploadType=media',
+                {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes});
+              if(uploaded.versionCode!==28) throw Error('Unexpected bundle version '+uploaded.versionCode);
+              const updated=await request(url+'/tracks/alpha',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({track:'alpha',releases:[{name:'Cookit 1.0.20',status:'completed',versionCodes:['28']}]})});
+              await request(url+':validate',{method:'POST'});
+              await request(url+':commit',{method:'POST'});
+              committed=true;
+              console.log('Committed closed test:', JSON.stringify(updated));
             } finally {
-              const closed=await fetch(url,{method:'DELETE',headers});
-              if(!closed.ok) throw Error('Temporary edit cleanup HTTP '+closed.status);
+              if(!committed) await fetch(url,{method:'DELETE',headers}).catch(()=>{});
+            }
+            const verify=await request(base,{method:'POST'}), verifyUrl=base+'/'+verify.id;
+            try {
+              const tracks=await request(verifyUrl+'/tracks/alpha');
+              if(!tracks.releases?.some(r=>r.status==='completed'&&r.versionCodes?.includes('28'))) throw Error('Post-commit verification did not find completed version 28');
+              console.log('Verified Cookit 28 on closed track alpha.');
+            } finally {
+              await fetch(verifyUrl,{method:'DELETE',headers}).catch(()=>{});
             }
           }
-          main().catch(e=>{ console.error(e.message); process.exitCode=1; });
+          main().catch(e=>{console.error(e.message);process.exitCode=1;});
           JS
