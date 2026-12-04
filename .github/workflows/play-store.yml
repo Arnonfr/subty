@@ -1,66 +1,38 @@
-name: Play Store Release
-
-on:
-  workflow_dispatch:
-    inputs:
-      track:
-        description: 'Play Store track'
-        required: true
-        default: 'internal'
-        type: choice
-        options:
-          - internal
-          - alpha
-          - beta
-          - production
-
+name: Cookit Play access check
+on: workflow_dispatch
+permissions: {}
 jobs:
-  build_and_deploy:
+  verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'zulu'
-          cache: gradle
-
-      - name: Decode google-services.json
-        run: |
-          echo "${{ secrets.GOOGLE_SERVICES_JSON_B64 }}" | base64 -d > app/google-services.json
-
-      - name: Decode keystore
-        run: |
-          echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > app/subty-release.jks
-
-      - name: Decode Google Play key
-        run: |
-          echo "${{ secrets.GOOGLE_PLAY_JSON_KEY_B64 }}" | base64 -d > fastlane/google-play-key.json
-
-      - name: Build Release AAB
-        run: ./gradlew bundleStableRelease
+      - name: Check Cookit tracks without publishing
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GOOGLE_TRANSLATE_API_KEY: ${{ secrets.GOOGLE_TRANSLATE_API_KEY }}
-          OPENSUBTITLES_API_KEY: ${{ secrets.OPENSUBTITLES_API_KEY }}
-          OPENSUBTITLES_USERNAME: ${{ secrets.OPENSUBTITLES_USERNAME }}
-          OPENSUBTITLES_PASSWORD: ${{ secrets.OPENSUBTITLES_PASSWORD }}
-          SUBDL_API_KEY: ${{ secrets.SUBDL_API }}
-          MICROSOFT_API_KEY: ${{ secrets.MICROSOFT_API_KEY }}
-          MICROSOFT_REGION: ${{ secrets.MICROSOFT_REGION }}
-          KEYSTORE_PATH: ${{ github.workspace }}/app/subty-release.jks
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-
-      - name: Upload to Play Store
-        uses: r0adkll/upload-google-play@v1
-        with:
-          serviceAccountJson: fastlane/google-play-key.json
-          packageName: com.subtranslate
-          releaseFiles: app/build/outputs/bundle/stableRelease/app-stable-release.aab
-          track: ${{ github.event.inputs.track }}
-          status: completed
+          PLAY_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY_B64 }}
+        run: |
+          node <<'JS'
+          const crypto=require('crypto');
+          async function main(){
+            const key=JSON.parse(Buffer.from(process.env.PLAY_KEY,'base64'));
+            const expected=key.client_email.startsWith('play-store-publisher@');
+            console.log('Matches expected service account: '+expected);
+            const enc=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
+            const t=Math.floor(Date.now()/1000), aud='https://oauth2.googleapis.com/token';
+            const data=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:key.client_email,scope:'https://www.googleapis.com/auth/androidpublisher',aud,iat:t,exp:t+300});
+            const token=await fetch(aud,{method:'POST',body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:data+'.'+crypto.sign('RSA-SHA256',Buffer.from(data),key.private_key).toString('base64url')})});
+            if(!token.ok) throw Error('Token HTTP '+token.status);
+            const headers={Authorization:'Bearer '+(await token.json()).access_token};
+            const base='https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.howtoapp/edits';
+            const edit=await fetch(base,{method:'POST',headers});
+            if(!edit.ok) throw Error('Cookit access HTTP '+edit.status);
+            const url=base+'/'+(await edit.json()).id;
+            try {
+              const tracks=await fetch(url+'/tracks',{headers});
+              if(!tracks.ok) throw Error('Track list HTTP '+tracks.status);
+              for(const x of (await tracks.json()).tracks??[]) console.log(JSON.stringify({track:x.track,releases:x.releases?.map(r=>({status:r.status,codes:r.versionCodes}))}));
+            } finally {
+              const closed=await fetch(url,{method:'DELETE',headers});
+              if(!closed.ok) throw Error('Temporary edit cleanup HTTP '+closed.status);
+            }
+          }
+          main().catch(e=>{ console.error(e.message); process.exitCode=1; });
+          JS
