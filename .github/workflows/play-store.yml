@@ -1,66 +1,132 @@
-name: Cookit closed test release
-on: workflow_dispatch
+name: Cookit closed Alpha release
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [check, publish]
+        required: true
+        default: check
+      bundle_sha256:
+        type: string
+        required: false
 permissions: {}
 jobs:
-  publish:
+  cookit-alpha:
     runs-on: ubuntu-latest
     steps:
-      - name: Publish signed Cookit bundle to alpha only
+      - name: Check or publish Cookit only to closed Alpha
         env:
           PLAY_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY_B64 }}
           BUNDLE_URL: ${{ secrets.COOKIT_EPHEMERAL_BUNDLE_URL }}
+          MODE: ${{ inputs.mode }}
+          EXPECTED_SHA256: ${{ inputs.bundle_sha256 }}
         run: |
           node <<'JS'
-          const crypto=require('node:crypto'), fs=require('node:fs'), cp=require('node:child_process');
-          async function main(){
-            if(!process.env.BUNDLE_URL) throw Error('Missing short-lived artifact URL');
-            const download=await fetch(process.env.BUNDLE_URL);
-            if(!download.ok) throw Error('Artifact download HTTP '+download.status);
-            fs.writeFileSync('/tmp/cookit.zip',Buffer.from(await download.arrayBuffer()));
-            cp.execFileSync('unzip',['-j','/tmp/cookit.zip','howto-android.aab','-d','/tmp'],{stdio:'ignore'});
-            const key=JSON.parse(Buffer.from(process.env.PLAY_KEY,'base64'));
-            if(!key.client_email.startsWith('play-store-publisher@')) throw Error('Unexpected publishing account');
-            const enc=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
-            const t=Math.floor(Date.now()/1000), aud='https://oauth2.googleapis.com/token';
-            const data=enc({alg:'RS256',typ:'JWT'})+'.'+enc({iss:key.client_email,scope:'https://www.googleapis.com/auth/androidpublisher',aud,iat:t,exp:t+300});
-            const token=await fetch(aud,{method:'POST',body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:data+'.'+crypto.sign('RSA-SHA256',Buffer.from(data),key.private_key).toString('base64url')})});
-            if(!token.ok) throw Error('Token HTTP '+token.status);
-            const headers={Authorization:'Bearer '+(await token.json()).access_token};
-            const base='https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.howtoapp/edits';
-            async function request(url, options={}) {
-              const r=await fetch(url,{...options,headers:{...headers,...options.headers}});
-              const body=await r.text();
-              if(!r.ok) throw Error((options.method??'GET')+' '+r.status+' '+ (JSON.parse(body||'{}').error?.message??''));
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const cp = require('node:child_process');
+          const packageName = 'com.howtoapp';
+          const version = 34;
+          const notes = [
+            {language: 'iw-IL', text: 'חדש ב־Cookit: ספרי מתכונים בתפריט הצד. אפשר להוסיף כמה מתכונים לספר וליצור ספר ראשון ישירות מחלון ההוספה. במתכון אפשר להחליק בין הלשוניות ולראות את המעבר תוך כדי גרירה.'},
+            {language: 'en-US', text: 'Organize recipes into books, add several recipes at once, and create your first book from the Add to book dialog. Recipe tabs now slide with your finger as you swipe.'},
+          ];
+          const api = 'https://androidpublisher.googleapis.com/androidpublisher/v3';
+          const app = api + '/applications/' + packageName;
+          const base = app + '/edits';
+
+          async function accessToken() {
+            const key = JSON.parse(Buffer.from(process.env.PLAY_KEY, 'base64'));
+            if (!key.client_email.startsWith('play-store-publisher@')) throw Error('Unexpected publishing account');
+            const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+            const aud = 'https://oauth2.googleapis.com/token';
+            const iat = Math.floor(Date.now() / 1000);
+            const claims = encode({alg: 'RS256', typ: 'JWT'}) + '.' + encode({
+              iss: key.client_email, scope: 'https://www.googleapis.com/auth/androidpublisher', aud, iat, exp: iat + 300,
+            });
+            const signature = crypto.sign('RSA-SHA256', Buffer.from(claims), key.private_key).toString('base64url');
+            const response = await fetch(aud, {method: 'POST', body: new URLSearchParams({
+              grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: claims + '.' + signature,
+            })});
+            if (!response.ok) throw Error('Play OAuth HTTP ' + response.status);
+            return (await response.json()).access_token;
+          }
+
+          async function main() {
+            const publish = process.env.MODE === 'publish';
+            let bundle;
+            let checksum;
+            if (publish) {
+              if (!process.env.BUNDLE_URL || !/^[a-f0-9]{64}$/.test(process.env.EXPECTED_SHA256)) throw Error('Missing artifact or checksum');
+              const response = await fetch(process.env.BUNDLE_URL);
+              if (!response.ok) throw Error('Artifact download HTTP ' + response.status);
+              fs.writeFileSync('/tmp/cookit-artifact.zip', Buffer.from(await response.arrayBuffer()));
+              cp.execFileSync('unzip', ['-j', '/tmp/cookit-artifact.zip', 'howto-android.aab', '-d', '/tmp'], {stdio: 'ignore'});
+              bundle = fs.readFileSync('/tmp/howto-android.aab');
+              checksum = crypto.createHash('sha256').update(bundle).digest('hex');
+              if (checksum !== process.env.EXPECTED_SHA256) throw Error('AAB checksum mismatch');
+            }
+            const headers = {Authorization: 'Bearer ' + await accessToken()};
+            async function request(url, options = {}) {
+              const response = await fetch(url, {...options, headers: {...headers, ...options.headers}});
+              const body = await response.text();
+              if (!response.ok) throw Error((options.method ?? 'GET') + ' HTTP ' + response.status + ' ' + (JSON.parse(body || '{}').error?.message ?? ''));
               return body ? JSON.parse(body) : {};
             }
-            const edit=await request(base,{method:'POST'}), url=base+'/'+edit.id;
-            let committed=false;
+
+            const edit = await request(base, {method: 'POST'});
+            const url = base + '/' + edit.id;
+            let committed = false;
             try {
-              const track=await request(url+'/tracks/alpha');
-              if(track.releases?.some(r=>r.versionCodes?.includes('28')&&r.status==='completed')){
-                console.log('Cookit 28 is already completed on alpha.');
+              const [trackList, bundleList, apkList, listing] = await Promise.all([
+                request(url + '/tracks'), request(url + '/bundles'), request(url + '/apks'), request(url + '/details'),
+              ]);
+              const alpha = trackList.tracks?.find(track => track.track === 'alpha');
+              if (!alpha) throw Error('Cookit has no closed Alpha track');
+              const existing = bundleList.bundles?.find(item => item.versionCode === version);
+              const used = [
+                ...(bundleList.bundles ?? []).map(item => item.versionCode),
+                ...(apkList.apks ?? []).map(item => item.versionCode),
+                ...(trackList.tracks ?? []).flatMap(track => (track.releases ?? []).flatMap(release => release.versionCodes ?? [])).map(Number),
+              ];
+              console.log(JSON.stringify({packageName, highestCode: Math.max(0, ...used), track: alpha, defaultLanguage: listing.defaultLanguage}));
+              if (!publish) return;
+              const matching = alpha.releases?.find(release => release.status === 'completed' && release.versionCodes?.includes(String(version)));
+              if (matching) {
+                if (existing?.sha256?.toLowerCase() !== checksum) throw Error('Alpha already has a different build with version code ' + version);
+                console.log('The exact bundle is already completed on Alpha.');
                 return;
               }
-              const bytes=fs.readFileSync('/tmp/howto-android.aab');
-              const uploaded=await request('https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/com.howtoapp/edits/'+edit.id+'/bundles?uploadType=media',
-                {method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes});
-              if(uploaded.versionCode!==28) throw Error('Unexpected bundle version '+uploaded.versionCode);
-              const updated=await request(url+'/tracks/alpha',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({track:'alpha',releases:[{name:'Cookit 1.0.20',status:'completed',versionCodes:['28']}]})});
-              await request(url+':validate',{method:'POST'});
-              await request(url+':commit',{method:'POST'});
-              committed=true;
-              console.log('Committed closed test:', JSON.stringify(updated));
+              if (Math.max(0, ...used) >= version) throw Error('Version code ' + version + ' is no longer newer than every existing build');
+              if (alpha.releases?.some(release => release.status !== 'completed')) throw Error('Alpha contains a draft or staged release that requires attention');
+              const uploaded = await request('https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/' + packageName + '/edits/' + edit.id + '/bundles?uploadType=media', {
+                method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: bundle,
+              });
+              if (uploaded.versionCode !== version || uploaded.sha256?.toLowerCase() !== checksum) throw Error('Google Play returned a different bundle');
+              console.log('Google Play accepted the signed AAB, version ' + version + ', SHA-256 ' + checksum);
+              await request(url + '/tracks/alpha', {
+                method: 'PUT', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({track: 'alpha', releases: [{name: 'Cookit 1.0.23', status: 'completed', versionCodes: [String(version)], releaseNotes: notes}]}),
+              });
+              await request(url + ':validate', {method: 'POST'});
+              await request(url + ':commit', {method: 'POST'});
+              committed = true;
+              console.log('Committed Cookit 1.0.23 (34) to Alpha.');
             } finally {
-              if(!committed) await fetch(url,{method:'DELETE',headers}).catch(()=>{});
+              if (!committed) await request(url, {method: 'DELETE'});
             }
-            const verify=await request(base,{method:'POST'}), verifyUrl=base+'/'+verify.id;
+
+            const verify = await request(base, {method: 'POST'});
+            const verifyUrl = base + '/' + verify.id;
             try {
-              const tracks=await request(verifyUrl+'/tracks/alpha');
-              if(!tracks.releases?.some(r=>r.status==='completed'&&r.versionCodes?.includes('28'))) throw Error('Post-commit verification did not find completed version 28');
-              console.log('Verified Cookit 28 on closed track alpha.');
+              const alpha = await request(verifyUrl + '/tracks/alpha');
+              const release = alpha.releases?.find(item => item.status === 'completed' && item.versionCodes?.includes(String(version)));
+              if (!release) throw Error('Post-commit readback did not find completed build ' + version);
+              console.log('Verified release: ' + JSON.stringify(release));
             } finally {
-              await fetch(verifyUrl,{method:'DELETE',headers}).catch(()=>{});
+              await request(verifyUrl, {method: 'DELETE'});
             }
           }
-          main().catch(e=>{console.error(e.message);process.exitCode=1;});
+          main().catch(error => { console.error(error.message); process.exitCode = 1; });
           JS
