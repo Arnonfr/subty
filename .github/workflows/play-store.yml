@@ -78,10 +78,21 @@ jobs:
             }
             const headers = {Authorization: 'Bearer ' + await accessToken()};
             async function request(url, options = {}) {
-              const response = await fetch(url, {...options, headers: {...headers, ...options.headers}});
-              const body = await response.text();
-              if (!response.ok) throw Error((options.method ?? 'GET') + ' HTTP ' + response.status + ' ' + (JSON.parse(body || '{}').error?.message ?? ''));
-              return body ? JSON.parse(body) : {};
+              const method = options.method ?? 'GET';
+              for (let attempt = 0; ; attempt++) {
+                const response = await fetch(url, {...options, headers: {...headers, ...options.headers}});
+                const body = await response.text();
+                if (response.ok) return body ? JSON.parse(body) : {};
+                const retry = ['GET', 'DELETE'].includes(method) && [429, 500, 502, 503, 504].includes(response.status);
+                if (retry && attempt < 4) {
+                  console.log(method + ' ' + new URL(url).pathname + ' returned ' + response.status + ', retrying');
+                  await new Promise(resolve => setTimeout(resolve, 1500 * (2 ** attempt)));
+                  continue;
+                }
+                let message = '';
+                try { message = JSON.parse(body || '{}').error?.message ?? ''; } catch {}
+                throw Error(method + ' ' + new URL(url).pathname + ' HTTP ' + response.status + ' ' + message);
+              }
             }
 
             const summarize = async () => {
