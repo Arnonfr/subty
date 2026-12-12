@@ -7,6 +7,10 @@ on:
         options: [check, publish, status]
         required: true
         default: check
+      artifact_format:
+        type: choice
+        options: [zip, aab]
+        default: zip
       bundle_sha256:
         type: string
         required: false
@@ -20,6 +24,7 @@ jobs:
           PLAY_KEY: ${{ secrets.GOOGLE_PLAY_JSON_KEY_B64 }}
           BUNDLE_URL: ${{ secrets.COOKIT_EPHEMERAL_BUNDLE_URL }}
           MODE: ${{ inputs.mode }}
+          ARTIFACT_FORMAT: ${{ inputs.artifact_format }}
           EXPECTED_SHA256: ${{ inputs.bundle_sha256 }}
         run: |
           node <<'JS'
@@ -61,9 +66,13 @@ jobs:
               if (!process.env.BUNDLE_URL || !/^[a-f0-9]{64}$/.test(process.env.EXPECTED_SHA256)) throw Error('Missing artifact or checksum');
               const response = await fetch(process.env.BUNDLE_URL);
               if (!response.ok) throw Error('Artifact download HTTP ' + response.status);
-              fs.writeFileSync('/tmp/cookit-artifact.zip', Buffer.from(await response.arrayBuffer()));
-              cp.execFileSync('unzip', ['-j', '/tmp/cookit-artifact.zip', 'howto-android.aab', '-d', '/tmp'], {stdio: 'ignore'});
-              bundle = fs.readFileSync('/tmp/howto-android.aab');
+              const content = Buffer.from(await response.arrayBuffer());
+              if (process.env.ARTIFACT_FORMAT === 'aab') bundle = content;
+              else {
+                fs.writeFileSync('/tmp/cookit-artifact.zip', content);
+                cp.execFileSync('unzip', ['-j', '/tmp/cookit-artifact.zip', 'howto-android.aab', '-d', '/tmp'], {stdio: 'ignore'});
+                bundle = fs.readFileSync('/tmp/howto-android.aab');
+              }
               checksum = crypto.createHash('sha256').update(bundle).digest('hex');
               if (checksum !== process.env.EXPECTED_SHA256) throw Error('AAB checksum mismatch');
             }
