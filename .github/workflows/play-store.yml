@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [check, publish]
+        options: [check, publish, status]
         required: true
         default: check
       bundle_sha256:
@@ -75,6 +75,15 @@ jobs:
               return body ? JSON.parse(body) : {};
             }
 
+            const summarize = async () => {
+              const lifecycle = await request(app + '/tracks/alpha/releases');
+              console.log('Alpha lifecycle: ' + JSON.stringify(lifecycle.releases ?? []));
+            };
+            if (process.env.MODE === 'status') {
+              await summarize();
+              return;
+            }
+
             const edit = await request(base, {method: 'POST'});
             const url = base + '/' + edit.id;
             let committed = false;
@@ -95,7 +104,8 @@ jobs:
               const matching = alpha.releases?.find(release => release.status === 'completed' && release.versionCodes?.includes(String(version)));
               if (matching) {
                 if (existing?.sha256?.toLowerCase() !== checksum) throw Error('Alpha already has a different build with version code ' + version);
-                console.log('The exact bundle is already completed on Alpha.');
+                console.log('The exact bundle is already assigned to Alpha.');
+                await summarize();
                 return;
               }
               if (Math.max(0, ...used) >= version) throw Error('Version code ' + version + ' is no longer newer than every existing build');
@@ -127,6 +137,7 @@ jobs:
             } finally {
               await request(verifyUrl, {method: 'DELETE'});
             }
+            await summarize();
           }
           main().catch(error => { console.error(error.message); process.exitCode = 1; });
           JS
